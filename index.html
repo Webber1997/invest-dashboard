@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>投資儀表板</title>
+<link rel="manifest" href="./manifest.json">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="icon" type="image/png" href="./icon-192.png">
+<meta name="theme-color" content="#4f46e5">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="投資儀表板">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/prop-types@15.8.1/prop-types.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-is@18.3.1/umd/react-is.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/recharts@2.12.7/umd/Recharts.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+  --bg:#f4f5f7;--card:#ffffff;--ink:#14171f;--mute:#7b8190;--line:#e8eaee;--accent:#4f46e5;color-scheme:light}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1015;--card:#181b22;--ink:#eef0f4;--mute:#8a90a0;--line:#262a33;--accent:#8b8cf8;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1015;--card:#181b22;--ink:#eef0f4;--mute:#8a90a0;--line:#262a33;--accent:#8b8cf8;color-scheme:dark}
+body{background:var(--bg);color:var(--ink);font-family:"DM Sans","Noto Sans TC",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.card{background:var(--card);border-radius:22px;border:1px solid var(--line)}
+.num{font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:6px;border-radius:99px;background:var(--line);outline:none}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--accent);border:3px solid var(--card);box-shadow:0 1px 6px rgba(0,0,0,.3);cursor:pointer}
+input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid var(--card);cursor:pointer}
+input[type=range]:focus-visible,input[type=date]:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.chip{border:1px solid var(--line);border-radius:99px;padding:5px 13px;font-size:13px;color:var(--mute);background:transparent;cursor:pointer}
+.chip:hover{color:var(--ink)}
+.scroll-x{overflow-x:auto}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const { useState, useMemo, useEffect } = React;
+const R = Recharts;
+const html = htm.bind(React.createElement);
+
+/* ═══════════════ 資料來源設定（日後在這裡替換成真實帳務）═══════════════
+   1. 在 Google Sheets：檔案 → 分享 → 發布到網路 → 選擇工作表 → 格式選「CSV」，複製網址貼到 SHEET_CSV_URL。
+   2. 把 USE_MOCK 改成 false。
+   3. 每天一列，欄位名稱（第一列標題）需對應下方 COLUMNS（可自行改成你的標題）。
+   注意：直接在 Claude 發布頁面中，瀏覽器會擋掉對外連線；請把這份程式碼放到你自己的網站或專案再串接。 */
+const CONFIG = {
+  USE_MOCK: false,     // 設為 true 可強制使用模擬資料
+  // CSV 網址請在 App 右上角「設定」貼上，會存在你這支手機的本機，不會寫進公開的程式碼
+  get SHEET_CSV_URL() { try { return localStorage.getItem("sheetCsvUrl") || ""; } catch (e) { return ""; } },
+  COLUMNS: {
+    date: "date",            // 日期 YYYY-MM-DD
+    principal: "principal",  // 累積投入本金（TWD）
+    cashTWD: "cash_twd",     // 台幣現金
+    cashUSD: "cash_usd",     // 美元現金（USD）
+    fx: "fx",                // 美元兌台幣匯率
+    twShares: "tw_shares",   // 台股持股數（如 2330）
+    twPrice: "tw_price",     // 台股收盤價（TWD）
+    usShares: "us_shares",   // 美股持股數（如 NVDA）
+    usPrice: "us_price",     // 美股收盤價（USD）
+    loan: "loan"             // 融資 / 借款餘額（TWD，沒有請填 0）
+  }
+};
+
+/* ═══════════════ 模擬資料：2330（台股）＋ NVDA（美股）═══════════════ */
+function makeMock() {
+  let s = 20261127;
+  const rnd = () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const norm = () => (rnd() + rnd() + rnd() - 1.5) * 2;
+  const days = []; const d = new Date(2026, 0, 5);
+  while (days.length < 230) { if (d.getDay() % 6) days.push(new Date(d)); d.setDate(d.getDate() + 1); }
+  const ev = {
+    0:  { dep: 1500000, toUSD: 450000, buyTW: 700000, buyUS: 12000 },
+    35: { dep: 400000, buyUS: 5000 },
+    75: { dep: 300000, loan: 900000, buyTW: 700000, buyUS: 15000 },
+    120:{ dep: 400000, buyTW: 400000 },
+    160:{ loan: 700000, toUSD: 500000, buyUS: 17000 },
+    195:{ dep: 300000, buyTW: 250000 }
+  };
+  let tw = 960, us = 135, fx = 32.2, cT = 0, cU = 0, twS = 0, usS = 0, loan = 0, prin = 0;
+  const rows = [];
+  days.forEach((dt, i) => {
+    tw *= 1 + 0.0007 + norm() * 0.011; us *= 1 + 0.0011 + norm() * 0.022; fx *= 1 + norm() * 0.0022;
+    if (i > 105 && i < 140) us *= 0.994;
+    const e = ev[i];
+    if (e) {
+      if (e.dep) { cT += e.dep; prin += e.dep; }
+      if (e.loan) { cT += e.loan; loan += e.loan; }
+      if (e.toUSD) { cT -= e.toUSD; cU += e.toUSD / fx; }
+      if (e.buyTW) { const n = Math.min(Math.floor(e.buyTW / tw), Math.floor(cT / tw)); twS += n; cT -= n * tw; }
+      if (e.buyUS) { const n = Math.min(Math.floor(e.buyUS / us), Math.floor(cU / us)); usS += n; cU -= n * us; }
+    }
+    const p = x => x.toString().padStart(2, "0");
+    rows.push({ date: `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}`,
+      principal: prin, cashTWD: cT, cashUSD: cU, fx, twShares: twS, twPrice: tw, usShares: usS, usPrice: us, loan });
+  });
+  return rows;
+}
+
+/* ═══════════════ CSV 載入 ═══════════════ */
+function splitLine(l) {
+  const out = []; let cur = "", q = false;
+  for (const ch of l) { if (ch === '"') q = !q; else if (ch === "," && !q) { out.push(cur); cur = ""; } else cur += ch; }
+  out.push(cur); return out;
+}
+function normDate(d) {
+  const m = d.trim().replace(/\//g, "-").match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  return m ? `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` : "";
+}
+function parseCSV(text) {
+  const lines = text.trim().split(/\r?\n/);
+  const head = splitLine(lines[0]).map(h => h.trim());
+  const C = CONFIG.COLUMNS, ix = k => head.indexOf(C[k]);
+  return lines.slice(1).map(l => {
+    const c = splitLine(l);
+    const g = k => c[ix(k)] === undefined ? 0 : parseFloat(c[ix(k)].replace(/[,\s$NT]/g, "")) || 0;
+    return { date: normDate(c[ix("date")] || ""), principal: g("principal"), cashTWD: g("cashTWD"), cashUSD: g("cashUSD"),
+      fx: g("fx"), twShares: g("twShares"), twPrice: g("twPrice"), usShares: g("usShares"), usPrice: g("usPrice"), loan: g("loan") };
+  }).filter(r => r.date).sort((a, b) => a.date.localeCompare(b.date));
+}
+async function loadRows() {
+  if (CONFIG.USE_MOCK || !CONFIG.SHEET_CSV_URL) return { rows: makeMock(), note: "目前使用模擬資料（可在右上角設定串接 Google Sheets）" };
+  try {
+    const res = await fetch(CONFIG.SHEET_CSV_URL);
+    if (!res.ok) throw new Error(res.status);
+    const rows = parseCSV(await res.text());
+    if (!rows.length) throw new Error("empty");
+    return { rows, note: "已載入 Google Sheets 資料" };
+  } catch (e) { return { rows: makeMock(), note: "無法讀取 Google Sheets，已改用模擬資料" }; }
+}
+
+/* ═══════════════ 每日快照計算 ═══════════════ */
+function enrich(r) {
+  const twMV = r.twShares * r.twPrice, usMV = r.usShares * r.usPrice * r.fx;
+  const cash = r.cashTWD + r.cashUSD * r.fx, holdings = twMV + usMV;
+  const net = holdings + cash - r.loan;
+  return { ...r, twMV, usMV, cash, holdings, net,
+    leverage: net > 0 ? holdings / net : 0,
+    cashRatio: holdings + cash > 0 ? cash / (holdings + cash) * 100 : 0 };
+}
+
+/* ═══════════════ 色票（跟隨系統深淺色）═══════════════ */
+function usePalette() {
+  const q = window.matchMedia("(prefers-color-scheme: dark)");
+  const [dark, setDark] = useState(q.matches);
+  useEffect(() => { const f = e => setDark(e.matches); q.addEventListener("change", f); return () => q.removeEventListener("change", f); }, []);
+  return dark
+    ? { ink: "#eef0f4", mute: "#8a90a0", line: "#262a33", card: "#181b22", net: "#8b8cf8", prin: "#8a90a0", tw: "#5eb0ff", us: "#8b8cf8", cash: "#4b5263", lev: "#8b8cf8", cr: "#f2b45a" }
+    : { ink: "#14171f", mute: "#7b8190", line: "#e8eaee", card: "#ffffff", net: "#4f46e5", prin: "#9aa1b0", tw: "#2f8cf0", us: "#4f46e5", cash: "#c9cdd6", lev: "#4f46e5", cr: "#e8963a" };
+}
+
+const fmt = n => Math.round(n).toLocaleString("zh-TW");
+const fmtM = n => Math.abs(n) >= 1e6 ? (n / 1e4).toLocaleString("zh-TW", { maximumFractionDigits: 0 }) + " 萬" : fmt(n);
+
+function Stat({ label, value, sub, subTone, big }) {
+  return html`<div class="card p-4 sm:p-5 ${big ? "col-span-2 lg:col-span-1" : ""}">
+    <div class="text-[13px]" style=${{ color: "var(--mute)" }}>${label}</div>
+    <div class="num mt-1.5 font-bold text-[22px] sm:text-2xl leading-tight">${value}</div>
+    ${sub && html`<div class="num mt-1 text-[12.5px]" style=${{ color: subTone || "var(--mute)" }}>${sub}</div>`}
+  </div>`;
+}
+
+function App() {
+  const P = usePalette();
+  const [rows, setRows] = useState(null);
+  const [note, setNote] = useState("");
+  const [idx, setIdx] = useState(0);
+  const [showSet, setShowSet] = useState(false);
+  const [urlInput, setUrlInput] = useState(CONFIG.SHEET_CSV_URL);
+  const reload = () => loadRows().then(({ rows, note }) => { setRows(rows.map(enrich)); setNote(note); setIdx(rows.length - 1); });
+  useEffect(() => { reload(); }, []);
+  const saveUrl = v => { try { v ? localStorage.setItem("sheetCsvUrl", v.trim()) : localStorage.removeItem("sheetCsvUrl"); } catch (e) {} reload(); setShowSet(false); };
+  if (!rows) return html`<div class="p-10 text-center" style=${{ color: "var(--mute)" }}>載入中…</div>`;
+
+  const last = rows.length - 1, cur = rows[idx], past = idx < last;
+  const pnl = cur.net - cur.principal, pnlPct = cur.principal ? pnl / cur.principal * 100 : 0;
+  const up = pnl >= 0, tone = up ? "#16a36a" : "#e5484d";
+  const jump = days => { const t = new Date(rows[last].date); t.setDate(t.getDate() - days); const s = t.toISOString().slice(0, 10); let k = 0; rows.forEach((r, i) => { if (r.date <= s) k = i; }); setIdx(k); };
+  const pickDate = v => { if (!v) return; let k = 0; rows.forEach((r, i) => { if (r.date <= v) k = i; }); setIdx(k); };
+
+  const pie = [{ name: "台股", value: cur.twMV, color: P.tw }, { name: "美股", value: cur.usMV, color: P.us }, { name: "現金", value: cur.cash, color: P.cash }];
+  const total = pie.reduce((a, b) => a + b.value, 0) || 1;
+  const tip = { contentStyle: { background: P.card, border: `1px solid ${P.line}`, borderRadius: 12, fontSize: 12.5, color: P.ink }, labelStyle: { color: P.mute } };
+  const axis = { tick: { fill: P.mute, fontSize: 11 }, axisLine: false, tickLine: false };
+  const xTick = d => d.slice(2, 7).replace("-", "/");
+  const share = rows.length > 120 ? Math.ceil(rows.length / 6) : 20;
+
+  return html`<main class="mx-auto max-w-5xl px-4 sm:px-6 pb-16 pt-5">
+    <header class="flex items-end justify-between gap-3 mb-4">
+      <div>
+        <h1 class="text-xl sm:text-2xl font-bold" style=${{ letterSpacing: "-.02em" }}>投資帳戶總覽</h1>
+        <p class="text-[13px] mt-0.5" style=${{ color: "var(--mute)" }}>台股 2330 · 美股 NVDA　${note}</p>
+      </div>
+      <div class="flex gap-2">
+        ${past && html`<button class="chip" style=${{ color: "var(--accent)", borderColor: "var(--accent)" }} onClick=${() => setIdx(last)}>回到最新</button>`}
+        <button class="chip" onClick=${() => setShowSet(!showSet)} aria-expanded=${showSet}>設定</button>
+      </div>
+    </header>
+
+    ${showSet && html`<section class="card p-4 sm:p-5 mb-3">
+      <h2 class="font-bold text-[15px]">資料來源</h2>
+      <p class="text-[12.5px] mt-1 mb-3" style=${{ color: "var(--mute)" }}>貼上 Google Sheets「發布到網路」的 CSV 網址。網址只存在這支裝置，不會上傳。留空則使用模擬資料。</p>
+      <input type="url" value=${urlInput} onInput=${e => setUrlInput(e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/e/…/pub?output=csv"
+        class="w-full rounded-xl px-3 py-2.5 text-sm" style=${{ background: "transparent", border: "1px solid var(--line)", color: "var(--ink)" }} />
+      <div class="flex gap-2 mt-3">
+        <button class="chip" style=${{ background: "var(--accent)", color: "#fff", borderColor: "var(--accent)" }} onClick=${() => saveUrl(urlInput)}>儲存並載入</button>
+        <button class="chip" onClick=${() => { setUrlInput(""); saveUrl(""); }}>改用模擬資料</button>
+      </div>
+    </section>`}
+
+    <section class="card p-4 sm:p-5 mb-3" aria-label="歷史日期回顧">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="text-[13px]" style=${{ color: "var(--mute)" }}>${past ? "正在回顧歷史快照" : "最新快照"}</div>
+          <div class="num text-lg font-bold">${cur.date}</div>
+        </div>
+        <input type="date" value=${cur.date} min=${rows[0].date} max=${rows[last].date} onChange=${e => pickDate(e.target.value)}
+          class="rounded-xl px-3 py-2 text-sm" style=${{ background: "transparent", border: "1px solid var(--line)", color: "var(--ink)" }} aria-label="選擇日期" />
+      </div>
+      <input type="range" class="mt-4" min="0" max=${last} value=${idx} onChange=${e => setIdx(+e.target.value)} onInput=${e => setIdx(+e.target.value)} aria-label="時間軸" />
+      <div class="flex justify-between text-[11.5px] mt-1.5 num" style=${{ color: "var(--mute)" }}><span>${rows[0].date}</span><span>${rows[last].date}</span></div>
+      <div class="flex gap-2 mt-3 scroll-x">
+        ${[["1 週前", 7], ["1 個月前", 30], ["3 個月前", 90], ["6 個月前", 180]].map(([t, n]) => html`<button class="chip whitespace-nowrap" onClick=${() => jump(n)}>${t}</button>`)}
+      </div>
+    </section>
+
+    <section class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-3">
+      <${Stat} label="總投資淨值" value=${"NT$ " + fmt(cur.net)} sub=${(up ? "+" : "") + fmt(pnl) + "（" + (up ? "+" : "") + pnlPct.toFixed(1) + "%）"} subTone=${tone} big=${true} />
+      <${Stat} label="累積投入本金" value=${"NT$ " + fmt(cur.principal)} />
+      <${Stat} label="流動資金（台美現金）" value=${"NT$ " + fmt(cur.cash)} sub=${"佔總資產 " + cur.cashRatio.toFixed(1) + "%"} />
+      <${Stat} label="總持倉市值" value=${"NT$ " + fmt(cur.holdings)} sub=${cur.loan ? "含借款 " + fmtM(cur.loan) : "無借款"} />
+      <${Stat} label="實質槓桿倍數" value=${cur.leverage.toFixed(2) + "x"} sub="持倉市值 ÷ 淨值" />
+    </section>
+
+    <section class="card p-4 sm:p-5 mb-3">
+      <h2 class="font-bold text-[15px]">資產配置</h2>
+      <div class="flex flex-col sm:flex-row items-center gap-4 mt-2">
+        <div style=${{ width: 210, height: 210, flex: "none" }}>
+          <${R.ResponsiveContainer} width="100%" height="100%">
+            <${R.PieChart}>
+              <${R.Pie} data=${pie} dataKey="value" innerRadius=${68} outerRadius=${100} paddingAngle=${2} stroke="none" isAnimationActive=${false}>
+                ${pie.map(p => html`<${R.Cell} key=${p.name} fill=${p.color} />`)}
+              <//>
+              <${R.Tooltip} ...${tip} formatter=${v => "NT$ " + fmt(v)} />
+            <//>
+          <//>
+        </div>
+        <ul class="w-full grid gap-2.5">
+          ${pie.map(p => html`<li key=${p.name} class="flex items-center justify-between text-sm">
+            <span class="flex items-center gap-2"><i style=${{ width: 10, height: 10, borderRadius: 99, background: p.color, display: "inline-block" }}></i>${p.name}</span>
+            <span class="num"><b>${(p.value / total * 100).toFixed(1)}%</b> <span style=${{ color: "var(--mute)" }}>　${fmtM(p.value)}</span></span>
+          </li>`)}
+        </ul>
+      </div>
+    </section>
+
+    <section class="card p-4 sm:p-5 mb-3">
+      <h2 class="font-bold text-[15px]">累積總資產 vs 累積投入本金</h2>
+      <p class="text-[12.5px] mb-2" style=${{ color: "var(--mute)" }}>兩條線之間的空間就是累積損益</p>
+      <div style=${{ height: 250 }}>
+        <${R.ResponsiveContainer} width="100%" height="100%">
+          <${R.AreaChart} data=${rows} margin=${{ top: 6, right: 4, left: -8, bottom: 0 }}>
+            <defs><linearGradient id="gNet" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor=${P.net} stopOpacity=${0.35} /><stop offset="100%" stopColor=${P.net} stopOpacity=${0.02} /></linearGradient></defs>
+            <${R.CartesianGrid} stroke=${P.line} vertical=${false} />
+            <${R.XAxis} dataKey="date" tickFormatter=${xTick} interval=${share} ...${axis} />
+            <${R.YAxis} tickFormatter=${v => (v / 1e4).toFixed(0) + "萬"} width=${52} ...${axis} />
+            <${R.Tooltip} ...${tip} formatter=${(v, n) => ["NT$ " + fmt(v), n]} />
+            <${R.Area} type="monotone" dataKey="net" name="總資產淨值" stroke=${P.net} strokeWidth=${2.2} fill="url(#gNet)" dot=${false} isAnimationActive=${false} />
+            <${R.Area} type="stepAfter" dataKey="principal" name="累積投入本金" stroke=${P.prin} strokeWidth=${1.8} strokeDasharray="5 4" fill="none" dot=${false} isAnimationActive=${false} />
+            <${R.ReferenceLine} x=${cur.date} stroke=${P.ink} strokeOpacity=${0.5} strokeDasharray="2 3" />
+          <//>
+        <//>
+      </div>
+    </section>
+
+    <section class="card p-4 sm:p-5">
+      <h2 class="font-bold text-[15px]">每日槓桿倍數 與 現金水位</h2>
+      <div class="flex gap-4 text-[12.5px] mb-2 mt-0.5" style=${{ color: "var(--mute)" }}>
+        <span><i style=${{ display: "inline-block", width: 14, height: 3, background: P.lev, borderRadius: 2, marginRight: 6, verticalAlign: "middle" }}></i>槓桿倍數（左軸）</span>
+        <span><i style=${{ display: "inline-block", width: 14, height: 3, background: P.cr, borderRadius: 2, marginRight: 6, verticalAlign: "middle" }}></i>現金比例（右軸）</span>
+      </div>
+      <div style=${{ height: 240 }}>
+        <${R.ResponsiveContainer} width="100%" height="100%">
+          <${R.LineChart} data=${rows} margin=${{ top: 6, right: 0, left: -12, bottom: 0 }}>
+            <${R.CartesianGrid} stroke=${P.line} vertical=${false} />
+            <${R.XAxis} dataKey="date" tickFormatter=${xTick} interval=${share} ...${axis} />
+            <${R.YAxis} yAxisId="l" domain=${[1, "auto"]} tickFormatter=${v => v.toFixed(1) + "x"} width=${46} ...${axis} />
+            <${R.YAxis} yAxisId="r" orientation="right" tickFormatter=${v => v.toFixed(0) + "%"} width=${44} ...${axis} />
+            <${R.Tooltip} ...${tip} formatter=${(v, n) => [n === "槓桿倍數" ? v.toFixed(2) + "x" : v.toFixed(1) + "%", n]} />
+            <${R.Line} yAxisId="l" type="monotone" dataKey="leverage" name="槓桿倍數" stroke=${P.lev} strokeWidth=${2.2} dot=${false} isAnimationActive=${false} />
+            <${R.Line} yAxisId="r" type="monotone" dataKey="cashRatio" name="現金比例" stroke=${P.cr} strokeWidth=${2} dot=${false} isAnimationActive=${false} />
+            <${R.ReferenceLine} yAxisId="l" x=${cur.date} stroke=${P.ink} strokeOpacity=${0.5} strokeDasharray="2 3" />
+          <//>
+        <//>
+      </div>
+    </section>
+  </main>`;
+}
+if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
+ReactDOM.createRoot(document.getElementById("root")).render(html`<${App} />`);
+</script>
+</body>
+</html>
